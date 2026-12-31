@@ -1,4 +1,8 @@
-# Hand-written build pieces the generator does not produce: the WebSocket feeder library and the test programs.
+# Hand-written build pieces the generator does not produce: zlib for gzip decoding, the WebSocket feeder library and the test programs.
+
+# zlib backs the SDK's gzip decoder for cpprestsdk builds without built-in compression
+find_package(ZLIB REQUIRED)
+target_link_libraries(upstox_cpp PUBLIC ZLIB::ZLIB)
 
 option(UPSTOX_BUILD_FEEDER "Build upstox_cpp_feeder (market data and portfolio streamers; needs Protobuf)" ON)
 option(UPSTOX_BUILD_TESTS "Build the unit tests and the sanity programs" OFF)

@@ -204,7 +204,7 @@ pplx::task<web::http::http_response> ApiClient::callApi(
         request.headers().add( web::http::header_names::user_agent, m_Configuration->getUserAgent() );
     }
 
-    return client.request(request);
+    return client.request(request).then(upstox::decodeResponse);
 }
 
 }

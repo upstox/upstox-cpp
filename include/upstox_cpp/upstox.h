@@ -28,8 +28,11 @@ std::shared_ptr<upstox_client::api::ApiClient> sandboxClient(const std::string& 
 // Picks the base path for a call; throws ApiException (code 0) when sandbox mode does not serve the path.
 utility::string_t basePath(const upstox_client::api::ApiConfiguration& configuration, const utility::string_t& path);
 
-// Adds the SDK identification headers.
+// Adds the SDK identification headers, and asks for gzip when cpprestsdk has no built-in compression.
 void addSdkHeaders(web::http::http_request& request);
+
+// Inflates a gzip response body when cpprestsdk cannot (no built-in compression); other responses pass through.
+pplx::task<web::http::http_response> decodeResponse(web::http::http_response response);
 
 // Shortest text that reads back as the same double (2345.65, not cpprestsdk's 2345.6500000000001).
 std::string formatDouble(double value);

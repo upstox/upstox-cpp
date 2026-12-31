@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include <cpprest/http_compression.h>
+#include <zlib.h>
 
 #include "upstox_cpp/ApiException.h"
 
@@ -32,10 +33,36 @@ std::shared_ptr<ApiClient> create(const char* basePath, const std::string& acces
         configuration->getDefaultHeaders()[to_string_t("Authorization")] = to_string_t("Bearer " + accessToken);
     }
     web::http::client::http_client_config httpConfig;
-    // Builds without zlib (e.g. Homebrew's) cannot decode gzip, so ask for it only when it can be decoded
+    // Builds without built-in compression (e.g. Homebrew's) ask for gzip in addSdkHeaders and decodeResponse inflates it
     httpConfig.set_request_compressed_response(web::http::compression::builtin::supported());
     configuration->setHttpConfig(httpConfig);
     return std::make_shared<ApiClient>(configuration);
+}
+
+// Inflates a gzip body; throws web::http::http_exception when it is not valid gzip.
+std::string gunzip(const std::vector<unsigned char>& body) {
+    z_stream stream{};
+    // 16 + MAX_WBITS: expect a gzip header
+    if (inflateInit2(&stream, 16 + MAX_WBITS) != Z_OK) {
+        throw web::http::http_exception("gzip decompressor could not be initialised");
+    }
+    stream.next_in = const_cast<Bytef*>(body.data());
+    stream.avail_in = static_cast<uInt>(body.size());
+    std::string out;
+    char buffer[65536];
+    int state = Z_OK;
+    while (state == Z_OK) {
+        stream.next_out = reinterpret_cast<Bytef*>(buffer);
+        stream.avail_out = sizeof(buffer);
+        state = inflate(&stream, Z_NO_FLUSH);
+        out.append(buffer, sizeof(buffer) - stream.avail_out);
+        if (state == Z_BUF_ERROR && stream.avail_in == 0) break;  // truncated input
+    }
+    inflateEnd(&stream);
+    if (state != Z_STREAM_END) {
+        throw web::http::http_exception("gzip response could not be decompressed (zlib error " + std::to_string(state) + ")");
+    }
+    return out;
 }
 
 bool isOrderPath(const std::string& path) {
@@ -84,6 +111,25 @@ utility::string_t basePath(const ApiConfiguration& configuration, const utility:
 void addSdkHeaders(web::http::http_request& request) {
     request.headers()[to_string_t("X-Upstox-SDK-Language")] = to_string_t("cpp");
     request.headers()[to_string_t("X-Upstox-SDK-Version")] = to_string_t(UPSTOX_SDK_VERSION);
+    // Builds with built-in compression ask through http_client_config; for the rest decodeResponse inflates gzip
+    if (!web::http::compression::builtin::supported()) {
+        request.headers()[web::http::header_names::accept_encoding] = to_string_t("gzip");
+    }
+}
+
+pplx::task<web::http::http_response> decodeResponse(web::http::http_response response) {
+    const auto& headers = response.headers();
+    auto encoding = headers.find(web::http::header_names::content_encoding);
+    if (web::http::compression::builtin::supported() || encoding == headers.end() ||
+        utility::conversions::to_utf8string(encoding->second).find("gzip") == std::string::npos) {
+        return pplx::task_from_result(response);
+    }
+    return response.extract_vector().then([response](std::vector<unsigned char> body) mutable {
+        const std::string contentType = utility::conversions::to_utf8string(response.headers().content_type());
+        response.headers().remove(web::http::header_names::content_encoding);
+        response.set_body(gunzip(body), contentType.empty() ? "application/json" : contentType);
+        return response;
+    });
 }
 
 std::string formatDouble(double value) {

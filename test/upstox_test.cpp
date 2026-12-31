@@ -6,6 +6,7 @@
 #include <thread>
 
 #include <boost/asio.hpp>
+#include <zlib.h>
 
 #include "upstox_cpp/ApiException.h"
 #include "upstox_cpp/api/ChargeApi.h"
@@ -44,8 +45,8 @@ public:
 
     std::string url() const { return "http://127.0.0.1:" + std::to_string(m_Acceptor.local_endpoint().port()); }
 
-    void expect(int status, std::string body) {
-        m_Thread = std::thread([this, status, body] {
+    void expect(int status, std::string body, std::string extraHeaders = "") {
+        m_Thread = std::thread([this, status, body, extraHeaders] {
             tcp::socket socket(m_Io);
             m_Acceptor.accept(socket);
             boost::asio::streambuf buf;
@@ -63,7 +64,7 @@ public:
             // Normalise "Name:value" to "Name: value" so checks read like the other SDKs' tests
             request = std::regex_replace(data.substr(0, end), std::regex("\r\n([A-Za-z-]+):(?! )"), "\r\n$1: ") + data.substr(end);
             std::string reply = "HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Type: application/json\r\nContent-Length: "
-                                + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                                + std::to_string(body.size()) + "\r\n" + extraHeaders + "Connection: close\r\n\r\n" + body;
             boost::asio::write(socket, boost::asio::buffer(reply), ec);
         });
     }
@@ -185,6 +186,36 @@ static void testSnakeCaseBodyAndDoublePrices() {
     CHECK(has(s.request, R"("market_protection":2.5,)") || has(s.request, R"("market_protection":2.5})"), "body: " << s.request);
     CHECK(!has(s.request, "X-Algo-Name"), "X-Algo-Name sent although not set");
     CHECK(r != nullptr, "response not parsed");
+}
+
+// gzip-compresses text, as the API does when asked.
+static std::string gzip(const std::string& text) {
+    z_stream stream{};
+    deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+    std::string out(deflateBound(&stream, text.size()) + 32, '\0');
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(text.data()));
+    stream.avail_in = static_cast<uInt>(text.size());
+    stream.next_out = reinterpret_cast<Bytef*>(&out[0]);
+    stream.avail_out = static_cast<uInt>(out.size());
+    deflate(&stream, Z_FINISH);
+    out.resize(stream.total_out);
+    deflateEnd(&stream);
+    return out;
+}
+
+static void testGzipResponse() {
+    Server s;
+    s.expect(200, gzip(R"({"status":"success","data":{"user_name":"Gzip User","email":"g@example.com"}})"),
+             "Content-Encoding: gzip\r\n");
+    auto r = UserApi(localClient(s)).getProfile().get();
+    s.wait();
+    CHECK(has(s.request, "Accept-Encoding: ") && has(s.request, "gzip"), "gzip not requested: " << s.request);
+    CHECK(r->getData() && to_utf8string(r->getData()->getUserName()) == "Gzip User", "gzip body not decoded");
+
+    // A body that claims gzip but is not must fail rather than hand garbage to the JSON parser
+    Server bad;
+    bad.expect(200, "not gzip", "Content-Encoding: gzip\r\n");
+    CHECK(throws<std::exception>([&] { UserApi(localClient(bad)).getProfile().get(); }), "corrupt gzip should throw");
 }
 
 static void testErrorBodyKept() {
@@ -330,6 +361,7 @@ int main() {
     testAlgoNameHeader();
     testSnakeCaseBodyAndDoublePrices();
     testErrorBodyKept();
+    testGzipResponse();
     testMapResponseParsed();
     testCandlesParsed();
     testArrayBodySentBare();
