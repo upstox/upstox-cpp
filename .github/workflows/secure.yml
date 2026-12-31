@@ -37,11 +37,16 @@ jobs:
     steps:
       - name: Download complete whitelist
         run: |
-          curl -sS --retry 3 --retry-delay 2 --max-time 30 -X POST "$WHITELIST_URL" \
+          # --fail: an HTTP error from the whitelist service fails here with its status, not later in jq
+          curl -sS --fail --retry 3 --retry-delay 2 --max-time 30 -X POST "$WHITELIST_URL" \
                -H "Content-Type: application/json" \
                -H "X-API-KEY: $WHITELIST_KEY" \
                -d '{"pr_url":""}' \
                -o all.json
+          if ! jq -e . all.json > /dev/null 2>&1; then
+            echo "::error ::Whitelist service did not return JSON ($(wc -c < all.json) bytes)."
+            exit 1
+          fi
 
       - name: Check for expired entries
         run: |
@@ -73,11 +78,15 @@ jobs:
       - name: Check whitelist
         id: check_whitelist
         run: |
-          curl -sS --retry 3 --retry-delay 2 --max-time 30 -X POST "$WHITELIST_URL" \
+          # A failed or non-JSON response counts as not whitelisted, so the scan still runs
+          if ! curl -sS --fail --retry 3 --retry-delay 2 --max-time 30 -X POST "$WHITELIST_URL" \
                -H "Content-Type: application/json" \
                -H "X-API-KEY: $WHITELIST_KEY" \
                -d "$(jq -n --arg pr "$PR_URL" '{pr_url: $pr}')" \
-               -o response.json
+               -o response.json || ! jq -e . response.json > /dev/null 2>&1; then
+            echo "::warning ::Whitelist service unavailable or returned non-JSON; treating this PR as not whitelisted."
+            echo '{}' > response.json
+          fi
 
           PR_CLEAN=$(echo "$PR_URL" | xargs)
 
