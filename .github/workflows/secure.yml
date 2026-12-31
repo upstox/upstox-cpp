@@ -10,7 +10,7 @@ on:
     paths:
       - .github/workflows/secure.yml
   schedule:
-    - cron: '43 4 * * *'
+    - cron: '21 11 * * *'
 
 permissions:
   contents: read
