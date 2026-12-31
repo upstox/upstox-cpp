@@ -1,0 +1,21 @@
+# Runnable example programs: one executable per strategy and websocket source, named example_<path with _ for />.
+file(GLOB_RECURSE UPSTOX_EXAMPLE_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/strategies/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/websocket/*.cpp)
+foreach(src ${UPSTOX_EXAMPLE_SRCS})
+    file(RELATIVE_PATH rel ${CMAKE_CURRENT_SOURCE_DIR} ${src})
+    string(REGEX REPLACE "\\.cpp$" "" name ${rel})
+    string(REPLACE "/" "_" name ${name})
+    if(rel MATCHES "^websocket/")
+        # The streamers need the feeder library (UPSTOX_BUILD_FEEDER=ON)
+        if(NOT TARGET upstox_cpp_feeder)
+            continue()
+        endif()
+        add_executable(example_${name} ${src})
+        target_link_libraries(example_${name} PRIVATE upstox_cpp_feeder)
+    else()
+        add_executable(example_${name} ${src})
+        target_link_libraries(example_${name} PRIVATE upstox_cpp)
+    endif()
+    target_compile_options(example_${name} PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>)
+endforeach()
